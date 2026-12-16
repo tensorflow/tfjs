@@ -17,7 +17,7 @@
 
 import * as tf from '@tensorflow/tfjs';
 import * as fs from 'fs';
-import {dirname, join, resolve} from 'path';
+import {dirname, isAbsolute, join, posix, relative, resolve, sep, win32} from 'path';
 import {promisify} from 'util';
 import {toArrayBuffer} from './io_utils';
 
@@ -25,6 +25,13 @@ const stat = promisify(fs.stat);
 const writeFile = promisify(fs.writeFile);
 const readFile = promisify(fs.readFile);
 const mkdir = promisify(fs.mkdir);
+const realpath = promisify(fs.realpath);
+
+function isWithinDirectory(baseDir: string, targetPath: string): boolean {
+  const rel = relative(baseDir, targetPath);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) &&
+      !isAbsolute(rel);
+}
 
 function doesNotExistHandler(name: string): (e: NodeJS.ErrnoException) =>
     never {
@@ -181,15 +188,47 @@ export class NodeFileSystem implements tf.io.IOHandler {
     }
   }
 
+  private async validateWeightPath(
+      baseDir: string, realBaseDir: string,
+      weightPath: string): Promise<string> {
+    if (posix.isAbsolute(weightPath) || win32.isAbsolute(weightPath)) {
+      throw new Error(
+          `Weight file path "${weightPath}" is an absolute path, ` +
+          `which is not allowed.`);
+    }
+    const weightFilePath = resolve(baseDir, weightPath);
+    if (!isWithinDirectory(baseDir, weightFilePath)) {
+      throw new Error(
+          `Weight file path "${weightPath}" resolves outside the model ` +
+          `directory.`);
+    }
+    try {
+      const realWeightPath = await realpath(weightFilePath);
+      if (!isWithinDirectory(realBaseDir, realWeightPath)) {
+        throw new Error(
+            `Weight file path "${weightPath}" resolves outside the model ` +
+            `directory.`);
+      }
+    } catch (err) {
+      // Allow missing files to reach readFile so ENOENT reports consistently.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw err;
+      }
+    }
+    return weightFilePath;
+  }
+
   private async loadWeights(
       weightsManifest: tf.io.WeightsManifestConfig,
       path: string): Promise<[tf.io.WeightsManifestEntry[], ArrayBuffer]> {
-    const dirName = dirname(path);
+    const baseDir = resolve(dirname(path));
+    const realBaseDir = await realpath(baseDir).catch(() => baseDir);
     const buffers: Buffer[] = [];
     const weightSpecs: tf.io.WeightsManifestEntry[] = [];
     for (const group of weightsManifest) {
-      for (const path of group.paths) {
-        const weightFilePath = join(dirName, path);
+      for (const weightPath of group.paths) {
+        const weightFilePath =
+            await this.validateWeightPath(baseDir, realBaseDir, weightPath);
         const buffer = await readFile(weightFilePath)
                            .catch(doesNotExistHandler('Weight file'));
         buffers.push(buffer);
