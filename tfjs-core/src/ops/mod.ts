@@ -30,9 +30,6 @@ import {op} from './operation';
  * `floor(x / y) * y + mod(x, y) = x`
  * Supports broadcasting.
  *
- * We also expose `tf.modStrict` which has the same signature as this op and
- * asserts that `a` and `b` are the same shape (does not broadcast).
- *
  * ```js
  * const a = tf.tensor1d([1, 4, 3, 16]);
  * const b = tf.tensor1d([1, 2, 9, 4]);
