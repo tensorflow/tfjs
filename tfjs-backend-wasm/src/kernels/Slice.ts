@@ -27,47 +27,50 @@ export function slice(
   const [begin_, size_] = slice_util.parseSliceParams(x, begin, size);
 
   const isContinous = slice_util.isSliceContinous(x.shape, begin_, size_);
-  const xVals = backend.readSync(x.dataId);
   const out = backend.makeOutput(size_, x.dtype);
   const xStrides = util.computeStrides(x.shape);
   const outData = backend.dataIdMap.get(out.dataId);
 
+  if (x.dtype === 'string') {
+    const xVals = backend.readSync(x.dataId) as Uint8Array[];
+    if (isContinous) {
+      const flatOffset = slice_util.computeFlatOffset(begin_, xStrides);
+      outData.stringBytes =
+          xVals.slice(flatOffset, flatOffset + util.sizeFromShape(size_));
+    } else {
+      outData.stringBytes =
+          sliceImplCPU(xVals, begin_, size_, x.shape, x.dtype) as Uint8Array[];
+    }
+    return out;
+  }
+
+  // Read x through a view of the wasm heap rather than readSync, which copies
+  // the whole of x on every call: slicing many small parts out of a large
+  // tensor (as Unpack does, once per output) was quadratic in its size. The
+  // views are taken after makeOutput, which may grow the heap and detach
+  // earlier views.
+  const xVals = backend.typedArrayFromHeap(x);
+  const outVals = backend.typedArrayFromHeap(out);
+
   if (isContinous) {
     const flatOffset = slice_util.computeFlatOffset(begin_, xStrides);
-
-    if (x.dtype === 'string') {
-      outData.stringBytes =
-          (xVals as Uint8Array[])
-              .slice(flatOffset, flatOffset + util.sizeFromShape(size_));
-    } else {
-      const outVals = backend.typedArrayFromHeap(out);
-      outVals.set(
-          (xVals as TypedArray)
-              .subarray(flatOffset, flatOffset + util.sizeFromShape(size_)));
-    }
-
+    outVals.set(
+        xVals.subarray(flatOffset, flatOffset + util.sizeFromShape(size_)));
     return out;
   }
 
-  if (x.dtype === 'string') {
-    const res = sliceImplCPU(xVals, begin_, size_, x.shape, x.dtype);
-    outData.stringBytes = res as Uint8Array[];
-    return out;
-  }
-
-  const outVals = backend.typedArrayFromHeap(out);
   const rank = x.shape.length;
   if (rank === 2) {
     slice2d(
-        xVals as TypedArray, xStrides[0], outVals, begin_ as [number, number],
+        xVals, xStrides[0], outVals, begin_ as [number, number],
         size_ as [number, number]);
   } else if (rank === 3) {
     slice3d(
-        xVals as TypedArray, xStrides[0], xStrides[1], outVals,
+        xVals, xStrides[0], xStrides[1], outVals,
         begin_ as [number, number, number], size_ as [number, number, number]);
   } else if (rank === 4) {
     slice4d(
-        xVals as TypedArray, xStrides[0], xStrides[1], xStrides[2], outVals,
+        xVals, xStrides[0], xStrides[1], xStrides[2], outVals,
         begin_ as [number, number, number, number],
         size_ as [number, number, number, number]);
   } else {
