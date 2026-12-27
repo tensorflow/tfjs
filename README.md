@@ -40,7 +40,7 @@ APIs:
   in-browser visualization for TensorFlow.js models
 - [TensorFlow.js AutoML](/tfjs-automl),
   Set of APIs to load and run models produced by
-  [AutoML Edge](https://cloud.google.com/vision/automl/docs/edge-quickstart).
+  AutoML Edge.
 
 
 Backends/Platforms:
@@ -175,7 +175,7 @@ Please refer below :
 
 [TensorFlow.js](https://js.tensorflow.org) is a part of the
 [TensorFlow](https://www.tensorflow.org) ecosystem. For more info:
-- For help from the community, use the `tfjs` tag on the [TensorFlow Forum](https://discuss.tensorflow.org/tag/tfjs).
+- For help from the community, use the `tfjs` tag on the TensorFlow Forum.
 - [TensorFlow.js Website](https://js.tensorflow.org)
 - [Tutorials](https://js.tensorflow.org/tutorials)
 - [API reference](https://js.tensorflow.org/api/latest/)
