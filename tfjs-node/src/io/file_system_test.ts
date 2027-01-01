@@ -27,7 +27,9 @@ import {NodeFileSystem, nodeFileSystemRouter} from './file_system';
 
 describe('File system IOHandler', () => {
   const mkdtemp = promisify(fs.mkdtemp);
+  const mkdir = promisify(fs.mkdir);
   const readFile = promisify(fs.readFile);
+  const symlink = promisify(fs.symlink);
   const writeFile = promisify(fs.writeFile);
   const rimrafPromise = promisify(rimraf);
 
@@ -279,6 +281,125 @@ describe('File system IOHandler', () => {
       await expectAsync(handler.load()).toBeRejectedWithError(
         /Weight file .*weights\.2\.bin does not exist/);
     });
+
+    it('loads weights from subdirectory inside model directory', async () => {
+      const weightsManifest: tf.io.WeightsManifestConfig = [{
+        paths: ['shards/weights.1.bin'],
+        weights: [{
+          name: 'dense/kernel',
+          shape: [3, 1],
+          dtype: 'float32',
+        }],
+      }];
+      const modelJSON = {
+        modelTopology: modelTopology1,
+        weightsManifest,
+      };
+      const modelJSONPath = path.join(testDir, 'model.json');
+      await writeFile(modelJSONPath, JSON.stringify(modelJSON), 'utf8');
+      await mkdir(path.join(testDir, 'shards'));
+      const weightsData =
+          Buffer.from(new Float32Array([-1.1, -3.3, -3.3]).buffer);
+      await writeFile(
+          path.join(testDir, 'shards', 'weights.1.bin'), weightsData,
+          'binary');
+
+      const handler = tf.io.getLoadHandlers(`file://${modelJSONPath}`)[0];
+      const modelArtifacts = await handler.load();
+      tf.test_util.expectArraysClose(
+          new Float32Array(
+              tf.io.CompositeArrayBuffer.join(modelArtifacts.weightData)),
+          new Float32Array([-1.1, -3.3, -3.3]));
+    });
+
+    it('rejects relative path traversal in weightsManifest', async () => {
+      const modelDir = path.join(testDir, 'model');
+      await mkdir(modelDir);
+      const secretPath = path.join(testDir, 'secret.txt');
+      await writeFile(secretPath, 'SECRET_DATA', 'utf8');
+
+      const modelJSON = {
+        modelTopology: modelTopology1,
+        weightsManifest: [{
+          paths: ['../secret.txt'],
+          weights:
+              [{name: 'dense/kernel', shape: [3, 1], dtype: 'float32'}],
+        }],
+      };
+      const modelJSONPath = path.join(modelDir, 'model.json');
+      await writeFile(modelJSONPath, JSON.stringify(modelJSON), 'utf8');
+
+      const handler = tf.io.getLoadHandlers(`file://${modelJSONPath}`)[0];
+      await expectAsync(handler.load())
+          .toBeRejectedWithError(/resolves outside the model directory/);
+    });
+
+    it('rejects sibling-prefix traversal in weightsManifest', async () => {
+      const modelDir = path.join(testDir, 'model');
+      const siblingDir = path.join(testDir, 'model-secret');
+      await mkdir(modelDir);
+      await mkdir(siblingDir);
+      await writeFile(path.join(siblingDir, 'secret.txt'), 'SECRET', 'utf8');
+
+      const modelJSON = {
+        modelTopology: modelTopology1,
+        weightsManifest: [{
+          paths: ['../model-secret/secret.txt'],
+          weights:
+              [{name: 'dense/kernel', shape: [3, 1], dtype: 'float32'}],
+        }],
+      };
+      const modelJSONPath = path.join(modelDir, 'model.json');
+      await writeFile(modelJSONPath, JSON.stringify(modelJSON), 'utf8');
+
+      const handler = tf.io.getLoadHandlers(`file://${modelJSONPath}`)[0];
+      await expectAsync(handler.load())
+          .toBeRejectedWithError(/resolves outside the model directory/);
+    });
+
+    it('rejects absolute paths in weightsManifest', async () => {
+      const modelJSONPath = path.join(testDir, 'model.json');
+      for (const absPath of ['/etc/passwd', 'C:/secret.bin']) {
+        const modelJSON = {
+          modelTopology: modelTopology1,
+          weightsManifest: [{
+            paths: [absPath],
+            weights:
+                [{name: 'dense/kernel', shape: [3, 1], dtype: 'float32'}],
+          }],
+        };
+        await writeFile(modelJSONPath, JSON.stringify(modelJSON), 'utf8');
+
+        const handler = tf.io.getLoadHandlers(`file://${modelJSONPath}`)[0];
+        await expectAsync(handler.load())
+            .toBeRejectedWithError(/is an absolute path/);
+      }
+    });
+
+    it('rejects symlink weight path pointing outside model directory',
+       async () => {
+         const modelDir = path.resolve(testDir, 'model');
+         await mkdir(modelDir);
+         const secretPath = path.resolve(testDir, 'secret.txt');
+         await writeFile(secretPath, 'SECRET_DATA', 'utf8');
+         const linkPath = path.join(modelDir, 'weights.bin');
+         await symlink(secretPath, linkPath);
+
+         const modelJSON = {
+           modelTopology: modelTopology1,
+           weightsManifest: [{
+             paths: ['weights.bin'],
+             weights:
+                 [{name: 'dense/kernel', shape: [3, 1], dtype: 'float32'}],
+           }],
+         };
+         const modelJSONPath = path.join(modelDir, 'model.json');
+         await writeFile(modelJSONPath, JSON.stringify(modelJSON), 'utf8');
+
+         const handler = tf.io.getLoadHandlers(`file://${modelJSONPath}`)[0];
+         await expectAsync(handler.load())
+             .toBeRejectedWithError(/resolves outside the model directory/);
+       });
   });
 
   describe('load binary model', () => {
@@ -412,6 +533,29 @@ describe('File system IOHandler', () => {
           new NodeFileSystem([`${modelPath}`, `${modelManifestJSONPath}`]);
       await expectAsync(handler.load()).toBeRejectedWithError(
         /Weight file .*weights\.2\.bin does not exist/);
+    });
+
+    it('rejects path traversal in binary manifest', async () => {
+      const modelDir = path.join(testDir, 'model');
+      await mkdir(modelDir);
+      await writeFile(path.join(testDir, 'secret.txt'), 'SECRET', 'utf8');
+
+      const modelPath = path.join(modelDir, 'model.pb');
+      await writeFile(
+          modelPath, Buffer.from(new Uint8Array([1, 2, 3]).buffer), 'binary');
+      const manifestPath = path.join(modelDir, 'manifest.json');
+      await writeFile(
+          manifestPath,
+          JSON.stringify([{
+            paths: ['../secret.txt'],
+            weights:
+                [{name: 'dense/kernel', shape: [3, 1], dtype: 'float32'}],
+          }]),
+          'utf8');
+
+      const handler = new NodeFileSystem([modelPath, manifestPath]);
+      await expectAsync(handler.load())
+          .toBeRejectedWithError(/resolves outside the model directory/);
     });
   });
 
