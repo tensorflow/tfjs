@@ -81,6 +81,27 @@ describeWithFlags('RMSPropOptimizer', ALL_ENVS, () => {
     expect(tf.memory().numTensors).toBe(initialTensors + 1);
   });
 
+  it('centered: epsilon keeps small gradients finite', async () => {
+    const optimizer = tf.train.rmsprop(
+        0.1 /* learningRate */, 0.95 /* decay */, 0 /* momentum */,
+        0.01 /* epsilon */, true /* centered */);
+    const initialValue = tf.tensor1d([0, 0.05, 2]);
+    const x = initialValue.variable();
+
+    optimizer.minimize(() => x.square().sum() as tf.Scalar);
+
+    // de/dx = [0, 0.1, 4]
+    // newAccumulatedMeanSquare = [0, 0.0005, 0.8]
+    // newAccumulatedMeanGrad = [0, 0.005, 0.2]
+    // x[1] = 0.05 - 0.1 * 0.1 / sqrt(0.0005 - 0.000025 + 0.01)
+    // x[2] = 2 - 0.1 * 4 / sqrt(0.8 - 0.04 + 0.01)
+    expectArraysClose(await x.data(), [0, -0.047706, 1.544157]);
+
+    initialValue.dispose();
+    x.dispose();
+    optimizer.dispose();
+  });
+
   it('gradient with centered momentum', async () => {
     const initialTensors = tf.memory().numTensors;
     const learningRate = 0.1;
